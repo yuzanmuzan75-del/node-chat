@@ -1,34 +1,24 @@
 apply plugin: 'com.android.application'
-
-// Perbaikan v1.0 (commit 16b3dacd): jangan hapus — tanpa ini build gagal
-// checkDebugDuplicateClasses (kotlin-stdlib 1.8.22 vs kotlin-stdlib-jdk7/jdk8 1.6.21).
 configurations.all {
     exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk7'
     exclude group: 'org.jetbrains.kotlin', module: 'kotlin-stdlib-jdk8'
 }
-
 android {
-    namespace = "com.muse.phoneservice"
+    namespace = "com.muse.nodechat"
     compileSdk 36
     defaultConfig {
-        applicationId "com.muse.phoneservice"
-        minSdkVersion 24
+        applicationId "com.muse.nodechat"
+        minSdkVersion 26
         targetSdkVersion 36
-        versionCode 3
-        versionName "1.2.0"
+        versionCode 1
+        versionName "1.0.0"
     }
-    buildTypes {
-        release {
-            minifyEnabled false
-            proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
-        }
-    }
+    buildTypes { release { minifyEnabled false } }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
     }
 }
-
 dependencies {
-    implementation 'androidx.appcompat:appcompat:1.7.1'
+    implementation 'androidx.webkit:webkit:1.12.1'
 }
