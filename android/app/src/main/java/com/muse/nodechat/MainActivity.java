@@ -92,8 +92,8 @@ public class MainActivity extends Activity implements NodeView.Listener {
         addAccount.setOnClickListener(v -> accountDialog(null));
         Button addWeb = pill("+ Web", false);
         addWeb.setOnClickListener(v -> webDialog(null));
-        Button help = pill("Cara pakai", false);
-        help.setOnClickListener(v -> helpDialog());
+        Button help = pill("Pengaturan", false);
+        help.setOnClickListener(v -> settingsDialog());
         row.addView(addAccount, weight());
         row.addView(gapView());
         row.addView(addWeb, weight());
@@ -351,6 +351,67 @@ public class MainActivity extends Activity implements NodeView.Listener {
         Intent i = new Intent(this, TabsActivity.class);
         i.putStringArrayListExtra("links", ids);
         startActivity(i);
+    }
+
+    private void settingsDialog() {
+        long cache = AppUtil.cacheBytes(this);
+        new AlertDialog.Builder(this)
+            .setTitle("Pengaturan")
+            .setMessage("Cache sekarang: " + AppUtil.human(cache)
+                + "\n\nBersihkan cache tidak menghapus cookie, jadi semua login tetap hidup. "
+                + "Cache WebView itu satu untuk seluruh aplikasi, bukan per panel, jadi tombol "
+                + "🧹 di panel mana pun membersihkan semuanya sekaligus."
+                + "\n\nKartu SD menghemat penyimpanan, bukan RAM. Profil dan sesi WebView tetap "
+                + "di penyimpanan internal karena Android memang tidak mengizinkannya dipindah; "
+                + "aplikasinya sendiri sudah diizinkan dipindah ke SD lewat Pengaturan HP bila "
+                + "HP-mu mendukung, dan cadangan label bisa kamu simpan ke SD dari sini. "
+                + "Penghemat RAM-nya tetap memuat panel berurutan dan menidurkan panel.")
+            .setItems(new String[]{
+                "🧹 Bersihkan cache (" + AppUtil.human(cache) + ") — login tetap",
+                "Ekspor cadangan label ke SD / penyimpanan",
+                "Cara pakai",
+                "Hapus semua sesi login…"}, (d, i) -> {
+                if (i == 0) {
+                    long before = AppUtil.cacheBytes(this);
+                    AppUtil.clearCache(this);
+                    toast("Cache dibersihkan, tadi " + AppUtil.human(before) + ". Semua login tetap hidup.");
+                } else if (i == 1) exportBackup();
+                else if (i == 2) helpDialog();
+                else confirmWipeSessions();
+            })
+            .setNegativeButton("Tutup", null).show();
+    }
+
+    private void confirmWipeSessions() {
+        new AlertDialog.Builder(this)
+            .setTitle("Hapus semua sesi login?")
+            .setMessage("Ini BUKAN bersihkan cache. Semua profil WebView dihapus, jadi kamu harus "
+                + "login manual lagi di setiap panel. Label akun, web, dan kabelnya tetap ada.")
+            .setNegativeButton("Batal", null)
+            .setPositiveButton("Hapus sesi", (d, i) -> {
+                for (Store.Link l : store.links) TabsActivity.deleteProfile(l.profile());
+                toast("Semua sesi dihapus. Panel akan meminta login lagi.");
+            }).show();
+    }
+
+    private void exportBackup() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/json");
+        i.putExtra(Intent.EXTRA_TITLE, "node-chat-cadangan.json");
+        try { startActivityForResult(i, 77); }
+        catch (Exception e) { toast("Pemilih penyimpanan tidak tersedia di HP ini."); }
+    }
+
+    @Override protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req != 77 || res != RESULT_OK || data == null || data.getData() == null) return;
+        try (java.io.OutputStream out = getContentResolver().openOutputStream(data.getData())) {
+            out.write(store.exportJson().getBytes("UTF-8"));
+            toast("Cadangan tersimpan. Isinya label dan kabel saja, tanpa sesi login.");
+        } catch (Exception e) {
+            toast("Cadangan gagal ditulis.");
+        }
     }
 
     private void helpDialog() {

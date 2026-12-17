@@ -215,6 +215,15 @@ public class TabsActivity extends Activity {
         p.sleepBtn = iconButton("☾", "Tidurkan atau bangunkan panel");
         p.sleepBtn.setOnClickListener(v -> { if (p.web != null) sleep(p, true); else wake(p); });
         head.addView(p.sleepBtn);
+        Button cache = iconButton("🧹", "Bersihkan cache, sesi login tetap");
+        cache.setTextSize(14);
+        cache.setOnClickListener(v -> {
+            long before = AppUtil.cacheBytes(this);
+            AppUtil.clearCache(this);
+            toast("Cache dibersihkan (tadi " + AppUtil.human(before)
+                + "). Sesi login tetap, dan cache ini memang untuk semua panel.");
+        });
+        head.addView(cache);
         p.focusBtn = iconButton("⛶", "Fokus panel ini");
         p.focusBtn.setOnClickListener(v -> toggleFocus(p));
         head.addView(p.focusBtn);

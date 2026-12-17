@@ -206,6 +206,18 @@ public class Store {
         return out;
     }
 
+    /** Cadangan label, web, dan kabel saja. Tidak ada cookie atau sesi di dalamnya. */
+    public String exportJson() {
+        try {
+            JSONObject o = new JSONObject();
+            o.put("aplikasi", "Node Chat");
+            o.put("accounts", new JSONArray(prefs.getString("accounts", "[]")));
+            o.put("webs", new JSONArray(prefs.getString("webs", "[]")));
+            o.put("links", new JSONArray(prefs.getString("links", "[]")));
+            return o.toString(2);
+        } catch (Exception e) { return "{}"; }
+    }
+
     public Web webByUrl(String url) {
         for (Web w : webs) if (w.url.equals(url)) return w;
         return null;
