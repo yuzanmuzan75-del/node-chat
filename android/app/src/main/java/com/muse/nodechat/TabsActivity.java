@@ -3,12 +3,15 @@ package com.muse.nodechat;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentCallbacks2;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -25,6 +28,7 @@ import android.widget.Button;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -34,37 +38,49 @@ import androidx.webkit.WebViewCompat;
 import androidx.webkit.WebViewFeature;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
- * Tab chat, maksimal tiga di versi uji coba ini.
+ * Layar sekat: sampai lima panel login dalam SATU halaman.
+ *
+ * Panel bertumpuk dan halamannya bisa digulir, jadi kelimanya benar-benar
+ * ada bersamaan, bukan tab yang saling menyembunyikan. Ketuk Fokus untuk
+ * memperbesar satu panel saat login atau mengetik, lalu Sekat untuk kembali.
  *
  * Tiap kabel punya profil AndroidX WebKit sendiri, dipasang sebelum halaman
- * apa pun dimuat, jadi cookie dan storage-nya benar-benar terpisah. Login
- * pertama dilakukan manual di halaman asli webnya; sesudah itu sesinya
- * tersimpan di profil tersebut. Aplikasi tidak mengisi login, tidak
- * menyuntikkan skrip ke halaman login, dan tidak mengirim prompt sendiri.
+ * apa pun dimuat. Login pertama manual di halaman asli webnya; sesudah itu
+ * sesinya tersimpan. Aplikasi tidak mengisi login, tidak menyuntikkan skrip
+ * ke halaman login, dan tidak mengirim prompt sendiri.
  *
- * Supaya Galaxy A50 tidak dipaksa menahan tiga WebView sekaligus, cuma tab
- * aktif yang WebView-nya hidup. Pindah tab menghancurkan WebView lama dan
- * membuat yang baru, jadi halamannya boleh memuat ulang; profil sesinya
- * tetap, dan alamat terakhir tiap tab diingat selama layar ini terbuka.
+ * Perlindungan RAM untuk Galaxy A50: panel dimuat berurutan satu-satu,
+ * panel yang tidak dipakai bisa ditidurkan manual, dan bila Android memberi
+ * sinyal memori sesak, panel selain yang sedang difokuskan ditidurkan
+ * otomatis. Menidurkan hanya menghancurkan WebView; profil sesinya tetap.
  */
 public class TabsActivity extends Activity {
     private static final int REQ_FILE = 42;
 
-    private Store store;
-    private final List<Store.Link> tabs = new ArrayList<>();
-    private final Map<String, String> lastUrl = new HashMap<>();
-    private int active = 0;
+    private static class Panel {
+        Store.Link link;
+        LinearLayout box;
+        FrameLayout stage;
+        ProgressBar progress;
+        TextView state;
+        Button focusBtn, sleepBtn;
+        WebView web;
+        String lastUrl;
+        boolean loaded;
+    }
 
-    private LinearLayout tabBar;
-    private TextView subtitle;
-    private ProgressBar progress;
-    private FrameLayout stage;
-    private WebView web;
+    private Store store;
+    private final List<Panel> panels = new ArrayList<>();
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private ScrollView scroll;
+    private LinearLayout column;
+    private FrameLayout focusStage;
+    private TextView topTitle;
+    private int focused = -1;
+    private int queue = 0;
     private ValueCallback<Uri[]> fileCallback;
 
     public static boolean profileSupported() {
@@ -72,22 +88,21 @@ public class TabsActivity extends Activity {
         catch (Throwable t) { return false; }
     }
 
-    public static void deleteProfile(String profileName) {
+    public static void deleteProfile(String name) {
         if (!profileSupported()) return;
-        try { ProfileStore.getInstance().deleteProfile(profileName); }
-        catch (Throwable ignored) {}
+        try { ProfileStore.getInstance().deleteProfile(name); } catch (Throwable ignored) {}
     }
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
         store = new Store(this);
+        List<Store.Link> links = new ArrayList<>();
         ArrayList<String> ids = getIntent().getStringArrayListExtra("links");
-        if (ids != null)
-            for (String id : ids) {
-                Store.Link l = store.link(id);
-                if (l != null && tabs.size() < MainActivity.MAX_TABS) tabs.add(l);
-            }
-        if (tabs.isEmpty()) { finish(); return; }
+        if (ids != null) for (String id : ids) {
+            Store.Link l = store.link(id);
+            if (l != null && links.size() < MainActivity.MAX_TABS) links.add(l);
+        }
+        if (links.isEmpty()) { finish(); return; }
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -96,85 +111,162 @@ public class TabsActivity extends Activity {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        bar.setPadding(dp(6), dp(6), dp(6), 0);
+        bar.setPadding(dp(6), dp(6), dp(10), dp(4));
         Button back = iconButton("‹", "Kembali ke kanvas");
-        back.setOnClickListener(v -> finish());
+        back.setOnClickListener(v -> { if (focused >= 0) unfocus(); else finish(); });
         bar.addView(back);
-        tabBar = new LinearLayout(this);
-        tabBar.setOrientation(LinearLayout.HORIZONTAL);
-        bar.addView(tabBar, new LinearLayout.LayoutParams(0, -2, 1));
+        topTitle = new TextView(this);
+        topTitle.setTextColor(MainActivity.TEXT);
+        topTitle.setTextSize(16);
+        topTitle.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        topTitle.setSingleLine(true);
+        topTitle.setEllipsize(TextUtils.TruncateAt.END);
+        bar.addView(topTitle, new LinearLayout.LayoutParams(0, -2, 1));
         root.addView(bar);
 
-        LinearLayout tools = new LinearLayout(this);
-        tools.setOrientation(LinearLayout.HORIZONTAL);
-        tools.setGravity(Gravity.CENTER_VERTICAL);
-        tools.setPadding(dp(14), dp(2), dp(6), dp(4));
-        subtitle = new TextView(this);
-        subtitle.setTextColor(MainActivity.MUTED);
-        subtitle.setTextSize(12);
-        subtitle.setSingleLine(true);
-        subtitle.setEllipsize(TextUtils.TruncateAt.END);
-        tools.addView(subtitle, new LinearLayout.LayoutParams(0, -2, 1));
-        Button copy = iconButton("⧉", "Salin email akun ini");
-        copy.setOnClickListener(v -> copyLabel());
-        tools.addView(copy);
-        Button refresh = iconButton("↻", "Muat ulang");
-        refresh.setOnClickListener(v -> { if (web != null) web.reload(); });
-        tools.addView(refresh);
-        Button close = iconButton("✕", "Tutup tab ini");
-        close.setOnClickListener(v -> closeActive());
-        tools.addView(close);
-        root.addView(tools);
-
-        progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        progress.setMax(100);
-        root.addView(progress, new LinearLayout.LayoutParams(-1, dp(3)));
-
-        stage = new FrameLayout(this);
-        root.addView(stage, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout body = new FrameLayout(this);
+        scroll = new ScrollView(this);
+        column = new LinearLayout(this);
+        column.setOrientation(LinearLayout.VERTICAL);
+        column.setPadding(dp(10), dp(4), dp(10), dp(16));
+        scroll.addView(column, new ScrollView.LayoutParams(-1, -2));
+        body.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        focusStage = new FrameLayout(this);
+        focusStage.setVisibility(View.GONE);
+        body.addView(focusStage, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
         setContentView(root);
-        show(0);
-    }
 
-    // ---------- tab ----------
-    private void renderTabs() {
-        tabBar.removeAllViews();
-        for (int i = 0; i < tabs.size(); i++) {
-            final int index = i;
-            Store.Link l = tabs.get(i);
-            Button b = new Button(this);
-            b.setText(store.web(l.webId).name);
-            b.setAllCaps(false);
-            b.setSingleLine(true);
-            b.setEllipsize(TextUtils.TruncateAt.END);
-            b.setTextSize(13);
-            b.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
-            b.setTextColor(i == active ? Color.parseColor("#04201C") : MainActivity.MUTED);
-            b.setBackground(MainActivity.round(i == active ? MainActivity.TEAL : MainActivity.CARD, 12));
-            b.setPadding(dp(8), 0, dp(8), 0);
-            b.setOnClickListener(v -> { if (index != active) show(index); });
-            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(42), 1);
-            p.setMargins(dp(3), 0, dp(3), 0);
-            tabBar.addView(b, p);
+        for (Store.Link l : links) panels.add(makePanel(l));
+        for (Panel p : panels) {
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+            lp.bottomMargin = dp(12);
+            column.addView(p.box, lp);
         }
-        Store.Link l = tabs.get(active);
-        subtitle.setText(store.web(l.webId).name + "  ·  " + store.account(l.accountId).label);
+        updateTitle();
+        loadNext();   // berurutan, bukan lima WebView menyerbu RAM bersamaan
     }
 
-    /** Tidurkan tab lama, lalu bangun WebView tab tujuan dengan profilnya sendiri. */
-    private void show(int index) {
-        rememberUrl();
-        destroyWeb();
-        active = Math.max(0, Math.min(index, tabs.size() - 1));
-        renderTabs();
+    private void updateTitle() {
+        if (focused >= 0) {
+            Panel p = panels.get(focused);
+            topTitle.setText(store.web(p.link.webId).name + "  ·  "
+                + store.account(p.link.accountId).label);
+        } else {
+            int alive = 0;
+            for (Panel p : panels) if (p.web != null) alive++;
+            topTitle.setText(panels.size() + " panel sekat  ·  " + alive + " hidup");
+        }
+    }
 
-        Store.Link link = tabs.get(active);
+    // ---------- panel ----------
+    private Panel makePanel(Store.Link link) {
+        Panel p = new Panel();
+        p.link = link;
         Store.Web site = store.web(link.webId);
-        web = new WebView(this);
+        Store.Account acc = store.account(link.accountId);
 
+        p.box = new LinearLayout(this);
+        p.box.setOrientation(LinearLayout.VERTICAL);
+        p.box.setBackground(MainActivity.round(MainActivity.CARD, 16));
+        p.box.setPadding(dp(6), dp(6), dp(6), dp(6));
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        head.setPadding(dp(8), dp(2), 0, dp(4));
+
+        LinearLayout names = new LinearLayout(this);
+        names.setOrientation(LinearLayout.VERTICAL);
+        TextView name = new TextView(this);
+        name.setText(site.name);
+        name.setTextColor(MainActivity.TEXT);
+        name.setTextSize(15);
+        name.setTypeface(Typeface.create(Typeface.DEFAULT, Typeface.BOLD));
+        name.setSingleLine(true);
+        name.setEllipsize(TextUtils.TruncateAt.END);
+        names.addView(name);
+        TextView who = new TextView(this);
+        who.setText(acc.label);
+        who.setTextColor(MainActivity.MUTED);
+        who.setTextSize(12);
+        who.setSingleLine(true);
+        who.setEllipsize(TextUtils.TruncateAt.END);
+        names.addView(who);
+        names.setOnClickListener(v -> toggleFocus(p));
+        head.addView(names, new LinearLayout.LayoutParams(0, -2, 1));
+
+        p.state = new TextView(this);
+        p.state.setTextColor(MainActivity.TEAL);
+        p.state.setTextSize(11);
+        p.state.setText("antre");
+        head.addView(p.state);
+
+        Button copy = iconButton("⧉", "Salin email");
+        copy.setOnClickListener(v -> {
+            ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("akun", acc.label));
+            toast("Tersalin: " + acc.label);
+        });
+        head.addView(copy);
+        Button refresh = iconButton("↻", "Muat ulang panel");
+        refresh.setOnClickListener(v -> { if (p.web != null) p.web.reload(); else wake(p); });
+        head.addView(refresh);
+        p.sleepBtn = iconButton("☾", "Tidurkan atau bangunkan panel");
+        p.sleepBtn.setOnClickListener(v -> { if (p.web != null) sleep(p, true); else wake(p); });
+        head.addView(p.sleepBtn);
+        p.focusBtn = iconButton("⛶", "Fokus panel ini");
+        p.focusBtn.setOnClickListener(v -> toggleFocus(p));
+        head.addView(p.focusBtn);
+        p.box.addView(head);
+
+        p.progress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        p.progress.setMax(100);
+        p.progress.setVisibility(View.GONE);
+        p.box.addView(p.progress, new LinearLayout.LayoutParams(-1, dp(3)));
+
+        p.stage = new FrameLayout(this);
+        p.stage.setBackground(MainActivity.round(Color.WHITE, 12));
+        p.box.addView(p.stage, new LinearLayout.LayoutParams(-1, dp(400)));
+        placeholder(p, "Menunggu giliran muat…");
+        return p;
+    }
+
+    private void placeholder(Panel p, String text) {
+        p.stage.removeAllViews();
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextColor(MainActivity.MUTED);
+        t.setTextSize(13);
+        t.setGravity(Gravity.CENTER);
+        t.setPadding(dp(20), dp(20), dp(20), dp(20));
+        p.stage.setBackground(MainActivity.round(MainActivity.BG, 12));
+        p.stage.addView(t, new FrameLayout.LayoutParams(-1, -1));
+    }
+
+    private void loadNext() {
+        while (queue < panels.size() && panels.get(queue).loaded) queue++;
+        if (queue >= panels.size()) { updateTitle(); return; }
+        Panel p = panels.get(queue++);
+        wake(p);
+        // Panel berikutnya menunggu panel ini selesai, dengan batas waktu
+        // supaya satu web yang lambat tidak menyandera sisanya.
+        handler.postDelayed(this::loadNext, 7000);
+    }
+
+    private void wake(Panel p) {
+        if (p.web != null) return;
+        p.loaded = true;
+        p.state.setText("memuat");
+        p.sleepBtn.setText("☾");
+        p.stage.removeAllViews();
+        p.stage.setBackground(MainActivity.round(Color.WHITE, 12));
+
+        WebView web = new WebView(this);
+        p.web = web;
         if (profileSupported()) {
             try {
-                Profile profile = ProfileStore.getInstance().getOrCreateProfile(link.profile());
+                Profile profile = ProfileStore.getInstance().getOrCreateProfile(p.link.profile());
                 WebViewCompat.setProfile(web, profile.getName());
                 CookieManager cm = profile.getCookieManager();
                 cm.setAcceptCookie(true);
@@ -195,8 +287,6 @@ public class TabsActivity extends Activity {
         s.setSupportMultipleWindows(true);
         s.setJavaScriptCanOpenWindowsAutomatically(true);
         s.setMediaPlaybackRequiresUserGesture(false);
-        // Penanda "; wv" dilepas supaya situs tidak langsung menolak WebView.
-        // Itu mengurangi penolakan, bukan menjamin lolos.
         String ua = s.getUserAgentString();
         if (ua != null) s.setUserAgentString(ua.replace("; wv", ""));
 
@@ -208,19 +298,25 @@ public class TabsActivity extends Activity {
                 catch (Exception ignored) {}
                 return true;
             }
+            @Override public void onPageFinished(WebView v, String u) {
+                if (u != null && u.startsWith("https://") && !u.contains("accounts.google.com"))
+                    p.lastUrl = u;
+                p.state.setText("hidup");
+                handler.removeCallbacksAndMessages(null);
+                loadNext();
+            }
         });
         web.setWebChromeClient(new WebChromeClient() {
-            @Override public void onProgressChanged(WebView v, int p) {
-                progress.setProgress(p);
-                progress.setVisibility(p >= 100 ? View.GONE : View.VISIBLE);
+            @Override public void onProgressChanged(WebView v, int n) {
+                p.progress.setProgress(n);
+                p.progress.setVisibility(n >= 100 ? View.GONE : View.VISIBLE);
             }
             @Override public boolean onCreateWindow(WebView v, boolean dialog,
                     boolean userGesture, Message resultMsg) {
-                // Popup dibuka di tab yang sama, jadi profilnya tidak berpindah.
                 WebView temp = new WebView(TabsActivity.this);
                 temp.setWebViewClient(new WebViewClient() {
                     @Override public boolean shouldOverrideUrlLoading(WebView tv, WebResourceRequest req) {
-                        if (web != null) web.loadUrl(req.getUrl().toString());
+                        if (p.web != null) p.web.loadUrl(req.getUrl().toString());
                         return true;
                     }
                 });
@@ -231,58 +327,86 @@ public class TabsActivity extends Activity {
             @Override public boolean onShowFileChooser(WebView v,
                     ValueCallback<Uri[]> callback, FileChooserParams params) {
                 fileCallback = callback;
-                try {
-                    startActivityForResult(params.createIntent(), REQ_FILE);
-                    return true;
-                } catch (Exception e) {
-                    fileCallback = null;
-                    return false;
-                }
+                try { startActivityForResult(params.createIntent(), REQ_FILE); return true; }
+                catch (Exception e) { fileCallback = null; return false; }
             }
         });
-        web.setDownloadListener((u, ua2, cd, mime, len) -> {
+        web.setDownloadListener((u, a, cd, mime, len) -> {
             try { startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(u))); }
             catch (Exception ignored) {}
         });
+        // Sentuhan di dalam panel menggulir webnya; halaman sekat digulir
+        // dari header dan sela antar panel.
+        web.setOnTouchListener((v, e) -> {
+            v.getParent().requestDisallowInterceptTouchEvent(focused < 0);
+            return false;
+        });
 
-        stage.addView(web, new FrameLayout.LayoutParams(-1, -1));
-        String resume = lastUrl.get(link.id);
-        web.loadUrl(resume != null ? resume : site.url);
+        p.stage.addView(web, new FrameLayout.LayoutParams(-1, -1));
+        web.loadUrl(p.lastUrl != null ? p.lastUrl : store.web(p.link.webId).url);
+        updateTitle();
     }
 
-    private void rememberUrl() {
-        if (web == null || tabs.isEmpty() || active >= tabs.size()) return;
-        String u = web.getUrl();
-        // Alamat login sesaat tidak diingat; tab lebih baik kembali ke beranda webnya.
-        if (u != null && u.startsWith("https://") && !u.contains("accounts.google.com"))
-            lastUrl.put(tabs.get(active).id, u);
+    private void sleep(Panel p, boolean announce) {
+        if (p.web == null) return;
+        String u = p.web.getUrl();
+        if (u != null && u.startsWith("https://") && !u.contains("accounts.google.com")) p.lastUrl = u;
+        p.web.stopLoading();
+        ViewGroup parent = (ViewGroup) p.web.getParent();
+        if (parent != null) parent.removeView(p.web);
+        p.web.removeAllViews();
+        p.web.destroy();
+        p.web = null;
+        p.progress.setVisibility(View.GONE);
+        p.state.setText("tidur");
+        p.sleepBtn.setText("▶");
+        placeholder(p, "Panel ditidurkan supaya RAM lega.\nSesinya tetap tersimpan.\n\nKetuk ▶ di header untuk membangunkan.");
+        if (announce) toast(store.web(p.link.webId).name + " ditidurkan, sesinya aman.");
+        updateTitle();
     }
 
-    private void destroyWeb() {
-        if (web == null) return;
-        web.stopLoading();
-        ViewGroup parent = (ViewGroup) web.getParent();
-        if (parent != null) parent.removeView(web);
-        web.removeAllViews();
-        web.destroy();
-        web = null;
-        progress.setVisibility(View.GONE);
+    // ---------- fokus ----------
+    private void toggleFocus(Panel p) {
+        int i = panels.indexOf(p);
+        if (focused == i) unfocus();
+        else {
+            if (focused >= 0) unfocus();
+            focused = i;
+            column.removeView(p.box);
+            p.stage.setLayoutParams(new LinearLayout.LayoutParams(-1, 0, 1));
+            focusStage.addView(p.box, new FrameLayout.LayoutParams(-1, -1));
+            focusStage.setVisibility(View.VISIBLE);
+            scroll.setVisibility(View.GONE);
+            p.focusBtn.setText("▦");
+            if (p.web == null) wake(p);
+            updateTitle();
+        }
     }
 
-    private void closeActive() {
-        if (tabs.size() <= 1) { finish(); return; }
-        lastUrl.remove(tabs.get(active).id);
-        tabs.remove(active);
-        destroyWeb();
-        active = Math.min(active, tabs.size() - 1);
-        show(active);
+    private void unfocus() {
+        if (focused < 0) return;
+        Panel p = panels.get(focused);
+        focused = -1;
+        focusStage.removeView(p.box);
+        focusStage.setVisibility(View.GONE);
+        scroll.setVisibility(View.VISIBLE);
+        p.stage.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(400)));
+        p.focusBtn.setText("⛶");
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.bottomMargin = dp(12);
+        column.addView(p.box, panels.indexOf(p), lp);
+        updateTitle();
     }
 
-    private void copyLabel() {
-        String label = store.account(tabs.get(active).accountId).label;
-        ClipboardManager cm = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("akun", label));
-        Toast.makeText(this, "Tersalin: " + label, Toast.LENGTH_SHORT).show();
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (level < ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return;
+        int slept = 0;
+        for (int i = 0; i < panels.size(); i++) {
+            if (i == focused || (focused < 0 && i == 0)) continue;
+            if (panels.get(i).web != null) { sleep(panels.get(i), false); slept++; }
+        }
+        if (slept > 0) toast("RAM sesak, " + slept + " panel ditidurkan. Sesinya tetap aman.");
     }
 
     @Override protected void onActivityResult(int req, int res, Intent data) {
@@ -294,22 +418,26 @@ public class TabsActivity extends Activity {
     }
 
     @Override public void onBackPressed() {
-        if (web != null && web.canGoBack()) web.goBack();
-        else super.onBackPressed();
+        if (focused >= 0) {
+            Panel p = panels.get(focused);
+            if (p.web != null && p.web.canGoBack()) p.web.goBack();
+            else unfocus();
+        } else super.onBackPressed();
     }
 
     @Override protected void onPause() {
         super.onPause();
-        if (web != null) web.onPause();
+        for (Panel p : panels) if (p.web != null) p.web.onPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        if (web != null) web.onResume();
+        for (Panel p : panels) if (p.web != null) p.web.onResume();
     }
 
     @Override protected void onDestroy() {
-        destroyWeb();
+        handler.removeCallbacksAndMessages(null);
+        for (Panel p : panels) if (p.web != null) { p.web.stopLoading(); p.web.destroy(); p.web = null; }
         super.onDestroy();
     }
 
@@ -317,14 +445,15 @@ public class TabsActivity extends Activity {
         Button b = new Button(this);
         b.setText(glyph);
         b.setContentDescription(description);
-        b.setTextSize(18);
+        b.setTextSize(17);
         b.setTextColor(MainActivity.TEXT);
         b.setBackgroundColor(Color.TRANSPARENT);
-        b.setMinWidth(dp(44));
-        b.setMinimumWidth(dp(44));
+        b.setMinWidth(dp(42));
+        b.setMinimumWidth(dp(42));
         b.setPadding(0, 0, 0, 0);
         return b;
     }
 
+    private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
     private int dp(int v) { return Math.round(v * getResources().getDisplayMetrics().density); }
 }

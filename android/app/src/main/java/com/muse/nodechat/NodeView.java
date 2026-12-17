@@ -36,7 +36,7 @@ public class NodeView extends View {
     }
 
     private final Store store;
-    private final Listener listener;
+    private Listener listener;
     private String selectedAccountId = null;
 
     private final Paint card = new Paint(Paint.ANTI_ALIAS_FLAG);

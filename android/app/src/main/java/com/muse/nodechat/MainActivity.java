@@ -24,7 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Node Chat v1.0 — uji coba tiga tab.
+ * Node Chat v1.0 — sampai lima panel sekat.
  *
  * Node akun di kiri, node web di kanan, kabel di antaranya. Tiap kabel
  * adalah satu profil WebView sendiri, jadi login manual pertama di halaman
@@ -43,8 +43,8 @@ public class MainActivity extends Activity implements NodeView.Listener {
     static final int MUTED = Color.parseColor("#94A3B8");
     static final int GOLD = Color.parseColor("#FBBF24");
 
-    /** Uji coba dulu: tiga tab. Versi full belakangan kalau ini enak dipakai. */
-    static final int MAX_TABS = 3;
+    /** Sekalian full: sampai lima panel dalam satu halaman bersekat. */
+    static final int MAX_TABS = 5;
 
     private Store store;
     private NodeView nodes;
@@ -62,7 +62,7 @@ public class MainActivity extends Activity implements NodeView.Listener {
         TextView title = tv("Node Chat", 26, TEXT, true);
         title.setPadding(dp(18), dp(18), dp(18), 0);
         root.addView(title);
-        TextView sub = tv("Sambungkan akun ke web chat-nya, lalu buka sampai tiga tab sekaligus.",
+        TextView sub = tv("Sambungkan akun ke web chat-nya, lalu buka sampai lima login dalam satu halaman bersekat.",
             13, MUTED, false);
         sub.setPadding(dp(18), dp(2), dp(18), dp(8));
         root.addView(sub);
@@ -101,7 +101,7 @@ public class MainActivity extends Activity implements NodeView.Listener {
         row.addView(help, weight());
         root.addView(row);
 
-        openAll = pill("BUKA SEMUA", true);
+        openAll = pill("BUKA LOGIN", true);
         openAll.setTextSize(16);
         openAll.setOnClickListener(v -> openAll());
         LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(-1, dp(54));
@@ -122,8 +122,8 @@ public class MainActivity extends Activity implements NodeView.Listener {
         int n = store.links.size();
         openAll.setEnabled(n > 0);
         openAll.setAlpha(n > 0 ? 1f : 0.4f);
-        openAll.setText(n == 0 ? "BUKA SEMUA"
-            : "BUKA SEMUA  ·  " + Math.min(n, MAX_TABS) + " tab");
+        openAll.setText(n == 0 ? "BUKA LOGIN"
+            : "BUKA " + Math.min(n, MAX_TABS) + " LOGIN  ·  satu halaman bersekat");
         String sel = nodes.selectedAccountId();
         if (sel != null && store.account(sel) != null) {
             hint.setText("Akun " + store.account(sel).label
@@ -325,15 +325,15 @@ public class MainActivity extends Activity implements NodeView.Listener {
             checked[i] = i < MAX_TABS;
         }
         new AlertDialog.Builder(this)
-            .setTitle("Pilih " + MAX_TABS + " tab")
-            .setMessage("Versi uji coba ini membuka maksimal " + MAX_TABS + " tab.")
+            .setTitle("Pilih " + MAX_TABS + " panel")
+            .setMessage("Satu halaman menampung maksimal " + MAX_TABS + " panel.")
             .setMultiChoiceItems(labels, checked, (d, which, isChecked) -> {
                 int count = 0;
                 for (boolean c : checked) if (c) count++;
                 if (count > MAX_TABS) {
                     checked[which] = false;
                     ((AlertDialog) d).getListView().setItemChecked(which, false);
-                    toast("Maksimal " + MAX_TABS + " tab dulu di versi ini.");
+                    toast("Maksimal " + MAX_TABS + " panel dalam satu halaman.");
                 }
             })
             .setNegativeButton("Batal", null)
@@ -359,15 +359,16 @@ public class MainActivity extends Activity implements NodeView.Listener {
             .setMessage("1. + Akun, isikan label atau email. Tanpa password.\n\n"
                 + "2. Ketuk node akun sampai menyala kuning, lalu ketuk Gemini atau ChatGPT. "
                 + "Kabelnya tergambar. Ketuk pasangan yang sama lagi untuk memutus.\n\n"
-                + "3. BUKA SEMUA. Tiap kabel jadi satu tab dengan profil sendiri, maksimal "
-                + MAX_TABS + " tab di versi uji coba ini.\n\n"
+                + "3. Ketuk tombol BUKA LOGIN di bawah. Tiap kabel jadi satu panel dengan profil "
+                + "sendiri, sampai " + MAX_TABS + " panel terlihat dalam satu halaman bersekat yang bisa digulir.\n\n"
                 + "4. Login manual sekali di halaman asli webnya. Sesudah itu sesinya tersimpan, "
                 + "jadi bukaan berikutnya langsung masuk selama webnya tidak meminta verifikasi ulang.\n\n"
                 + "Gemini memakai akun Google dan itu yang paling ketat soal WebView. ChatGPT dan "
                 + "web lain loginnya sendiri-sendiri, biasanya lebih longgar, tapi tidak ada yang "
                 + "bisa dijanjikan pasti lolos. Tekan lama node web untuk membaca catatan layanannya.\n\n"
-                + "Supaya ringan di RAM 4 GB, cuma tab aktif yang WebView-nya hidup. Tab lain "
-                + "ditidurkan, sesinya tetap aman, dan halaman mungkin memuat ulang saat kamu kembali.")
+                + "Ketuk Fokus di header panel untuk memperbesarnya saat login atau mengetik, lalu "
+                + "Sekat untuk kembali. Panel dimuat berurutan supaya RAM 4 GB tidak kaget, dan panel "
+                + "yang tidak dipakai bisa kamu tidurkan; sesinya tetap aman.")
             .setPositiveButton("Mengerti", null).show();
     }
 
